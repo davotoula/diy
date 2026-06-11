@@ -23,6 +23,7 @@ private final class ProgressCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var _fileCount = 0
     private var _folderCount = 0
+    private var _lastEmitNanos: UInt64 = 0
 
     var fileCount: Int {
         lock.lock()
@@ -43,11 +44,16 @@ private final class ProgressCounter: @unchecked Sendable {
         return (_fileCount, _folderCount)
     }
 
-    func incrementFolders() -> (Int, Int) {
+    func incrementFolders() -> (files: Int, folders: Int, shouldEmit: Bool) {
         lock.lock()
         defer { lock.unlock() }
         _folderCount += 1
-        return (_fileCount, _folderCount)
+        // Throttle progress emission: unthrottled, every folder spawns a
+        // MainActor task and the backlog stalls the UI for minutes on large scans
+        let now = DispatchTime.now().uptimeNanoseconds
+        let shouldEmit = now &- _lastEmitNanos >= 100_000_000
+        if shouldEmit { _lastEmitNanos = now }
+        return (_fileCount, _folderCount, shouldEmit)
     }
 }
 
@@ -143,8 +149,10 @@ actor FileScanner {
 
         // Report progress
         if isDirectory {
-            let (files, folders) = counter.incrementFolders()
-            progress(url.lastPathComponent, files, folders)
+            let (files, folders, shouldEmit) = counter.incrementFolders()
+            if shouldEmit {
+                progress(url.lastPathComponent, files, folders)
+            }
         } else {
             _ = counter.incrementFiles()
         }
